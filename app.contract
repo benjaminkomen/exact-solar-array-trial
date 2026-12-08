@@ -4,6 +4,12 @@
 // with the WizardProgress stepper, the Compass and its Array Orientation sheet
 // (compass-help.tsx), Panel Details, and the Micro-inverter sheet. Logic (snap, collision,
 // free position, rotation, output, compass angle) lives in app.ts, ported from the repo.
+// Photo capture is useImagePicker.ts and PermissionModal.tsx: the in-app prompt,
+// then the camera viewfinder or the photo library, then a JPEG for Analyze.
+use getUserMedia, stopTrack, mediaStreamTrack, cameraStatus, MediaStream, MediaStreamTrack, CameraStatus from "@exact/media-capture"
+use takePhoto, Photo from "@exact/camera"
+use photoLibraryStatus, photoAssets, copyPhotoAsset, managePhotoSelection, PhotoLibraryStatus, PhotoAssetList, PhotoCopy from "@exact/photos"
+
 shape Inverter
   id: string
   serialNumber: string
@@ -47,6 +53,16 @@ shape Viewport
 shape Reply
   ok: bool
 
+// prepareJpeg: the photo continued toward Analyze, a JPEG at quality 0.8
+shape Captured
+  ok: bool
+  path: string
+  type: string
+  size: number
+  width: number
+  height: number
+  message: string
+
 // app.ts simulate: the sun and the layout for the 3D screen, both spikes' one input
 shape Sim
   hour: number
@@ -74,6 +90,9 @@ routes nav
     config "/exact-solar-array-trial/config"
       inverter "/exact-solar-array-trial/config/inverter/:id"
     upload "/exact-solar-array-trial/upload"
+      camera "/exact-solar-array-trial/upload/camera"
+      gallery "/exact-solar-array-trial/upload/gallery"
+    analyze "/exact-solar-array-trial/analyze"
     custom "/exact-solar-array-trial/custom"
       panel "/exact-solar-array-trial/custom/panel/:id"
       compassHelp "/exact-solar-array-trial/custom/compass-help"
@@ -106,6 +125,9 @@ fn isWizard(e: Entry): bool = searchParam(e, "wizard") == "true"
 fn isGpu(e: Entry): bool = searchParam(e, "engine") == "gpu"
 fn withEngine(base: string, gpu: bool): string = gpu ? `${base}?engine=gpu` : `${base}?engine=three`
 fn wiz(base: string, on: bool): string = on ? `${base}?wizard=true` : base
+// PermissionModal.tsx titles and bodies, for the camera and the photo library.
+fn permTitle(kind: string, denied: bool): string = denied ? (kind == "camera" ? "Camera Access Denied" : "Photo Library Access Denied") : (kind == "camera" ? "Allow Camera Access" : "Allow Photo Library Access")
+fn permBody(kind: string, denied: bool): string = denied ? (kind == "camera" ? "You've previously denied camera access. To use this feature, please enable it in your device settings." : "You've previously denied photo library access. To use this feature, please enable it in your device settings.") : (kind == "camera" ? "We need access to your camera to photograph your solar panel array. The photo will be used to identify panel barcodes and QR codes." : "We need access to your photo library to select an existing photo of your solar panel array.")
 
 component SolarApp
   resource config = config() as shape Config
@@ -156,13 +178,49 @@ component SolarApp
   state season = "fall"
   state frameReady = false
   state frameFps = ""
+  // Photo step: the open camera track, the permission card, and the JPEG handed to Analyze.
+  state track = ""
+  state permKind = ""
+  state permDenied = false
+  state cameraAlert = false
+  state permFromError = false
+  state unavailableShown = false
+  state capturedPath = ""
+  state capturedType = ""
+  state capturedW = 0
+  state capturedH = 0
+  state shotNote = ""
   resource sim = sim(simHour, season) as shape Sim
+  resource camera = cameraStatus() as shape CameraStatus else empty()
+  resource library = photoLibraryStatus() as shape PhotoLibraryStatus else empty()
+  resource live = mediaStreamTrack(track=track) as shape MediaStreamTrack else empty()
+  mutation opened as shape MediaStream then cameraOpened
+  mutation shot as shape Photo then photoTaken
+  mutation prepared as shape Captured then jpegReady
+  mutation copied as shape PhotoCopy then copiedPhoto
+  mutation managed as shape PhotoLibraryStatus
+  mutation stopped as shape MediaStreamTrack
+  derive openError = match failure(opened) { case some(f) => f.code, case none => "" }
+  derive shotError = match failure(shot) { case some(f) => f.code, case none => "" }
+  derive saveError = match failure(prepared) { case some(f) => f.code, case none => "" }
+  derive copyError = match failure(copied) { case some(f) => f.code, case none => "" }
+  derive shutterReady = track != "" and live.readyState == "live" and live.enabled and not live.muted
+  derive showDenied = permDenied or openError == "NotAllowedError"
+  derive showCameraPerm = permKind == "camera" or openError == "NotAllowedError"
+  derive showGalleryPerm = permKind == "gallery"
+  derive showPerm = showCameraPerm or showGalleryPerm
+  derive showUnavailable = cameraAlert or (openError != "" and openError != "NotAllowedError")
   derive simMessage = `sun=${sim.sunX},${sim.sunY},${sim.sunZ};i=${sim.intensity};el=${sim.elevation};tilt=${sim.tilt};boxes=${sim.boxes.map(b => `${b}`).join(",")}`
   derive panels = layout.panels
   derive unlinked = panels.filter(p => p.inverterId == "").length
 
   task fixLocation when top(nav).name == "notfound"
     after(1, goHome)
+  // A refused getUserMedia lands after Allow, with no action left to open the card.
+  task deniedAfterAsk when openError == "NotAllowedError" and not permFromError
+    after(1, presentDenied)
+  task cameraMissing when openError != "" and openError != "NotAllowedError" and not unavailableShown
+    after(1, presentUnavailable)
   // useProductionMonitor: wattages refresh every second
   task refresh when top(nav).name == "production"
     every(1000, nextTick)
@@ -178,6 +236,11 @@ component SolarApp
   action goHome
     nav = back(nav)
   action back
+    if top(nav).name == "camera"
+      shot = none
+      if track != ""
+        send stopped = stopTrack(track=track)
+      track = ""
     nav = back(nav)
   action follow(url: string)
     nav = go(nav, url)
@@ -193,7 +256,142 @@ component SolarApp
   // useUpload handleSkip: /custom?wizard=true, with the panels the app already has
   action skipPhoto
     nav = push(nav, wiz(path("custom"), true))
-  // Continue without photo -> Analyze -> buildMockPanelGrid; Analyze itself is not ported
+  // Continue without photo -> Analyze -> buildMockPanelGrid; the photo analysis itself is not ported.
+  // A photo still continues to the Analyze handoff (issue 7 owns the layout it will build).
+  action requestCamera
+    cameraAlert = false
+    shotNote = ""
+    if not camera.available
+      cameraAlert = true
+      showModal("camera-unavailable")
+    else if camera.state == "denied"
+      permKind = "camera"
+      permDenied = true
+      showModal("permission")
+    else if camera.state == "granted"
+      permKind = ""
+      permDenied = false
+      send opened = getUserMedia(video=true)
+    else
+      permKind = "camera"
+      permDenied = false
+      showModal("permission")
+  action requestGallery
+    cameraAlert = false
+    shotNote = ""
+    if library.available and library.state == "denied"
+      permKind = "gallery"
+      permDenied = true
+      showModal("permission")
+    else if library.available and library.state == "granted"
+      permKind = ""
+      permDenied = false
+      nav = push(nav, wiz(path("gallery"), isWizard(top(nav))))
+    else
+      permKind = "gallery"
+      permDenied = false
+      showModal("permission")
+  action dismissPerm
+    permKind = ""
+    permDenied = false
+    permFromError = false
+    unavailableShown = false
+    opened = none
+    cameraAlert = false
+    close("permission")
+    close("camera-unavailable")
+  action allowAccess
+    let kind = permKind
+    permKind = ""
+    permDenied = false
+    close("permission")
+    if kind == "camera"
+      send opened = getUserMedia(video=true)
+    else if library.available
+      nav = push(nav, wiz(path("gallery"), isWizard(top(nav))))
+    else
+      showPicker("gallery-file")
+  action openSettings
+    permKind = ""
+    permDenied = false
+    permFromError = false
+    opened = none
+    close("permission")
+    openURL("app-settings:")
+  action presentDenied
+    permFromError = true
+    showModal("permission")
+  action presentUnavailable
+    unavailableShown = true
+    cameraAlert = true
+    showModal("camera-unavailable")
+  action cameraOpened
+    match opened
+      case some(s)
+        let id = match s.tracks.at(0) { case some(t) => t.id, case none => "" }
+        track = id
+        if id != ""
+          nav = push(nav, wiz(path("camera"), isWizard(top(nav))))
+        else
+          cameraAlert = true
+          showModal("camera-unavailable")
+      case none
+        track = track
+  action leaveCamera
+    shot = none
+    if track != ""
+      send stopped = stopTrack(track=track)
+    track = ""
+    nav = back(nav)
+  action shutter
+    shotNote = ""
+    send shot = takePhoto(track=track, android.jpegQuality=80)
+  action photoTaken
+    match shot
+      case some(p)
+        send prepared = prepareJpeg(p.path)
+      case none
+        shotNote = ""
+  action galleryPicked(files: Picked[])
+    match files.at(0)
+      case some(f)
+        shotNote = ""
+        send prepared = prepareJpeg(f.path)
+      case none
+        shotNote = shotNote
+  action pickAsset(id: string)
+    shotNote = ""
+    send copied = copyPhotoAsset(asset=id)
+  action copiedPhoto
+    match copied
+      case some(c)
+        send prepared = prepareJpeg(c.path)
+      case none
+        shotNote = copyError
+  action pickFile
+    showPicker("gallery-file")
+  action manageLibrary
+    send managed = managePhotoSelection()
+  action jpegReady
+    match prepared
+      case some(p)
+        if p.ok
+          capturedPath = p.path
+          capturedType = p.type
+          capturedW = p.width
+          capturedH = p.height
+          shotNote = ""
+          let wizardOn = isWizard(top(nav))
+          let leaving = top(nav).name == "camera" or top(nav).name == "gallery"
+          if track != ""
+            send stopped = stopTrack(track=track)
+          track = ""
+          shot = none
+          nav = push(leaving ? back(nav) : nav, wiz(path("analyze"), wizardOn))
+        else
+          shotNote = p.message
+      case none
+        shotNote = saveError
   action withoutPhoto
     send saved = mockGrid(viewport.width, viewport.height - 133)
     nav = push(nav, wiz(path("custom"), true))
@@ -473,7 +671,7 @@ component SolarApp
                 button press=openInverter("new", "", 95) aria-label="Add inverter" testId="add-inverter" buttonStyle="glass"
                   image "symbol:add"
         if e.name == "upload"
-          // upload.tsx: the Photo step. Camera, gallery and Analyze are not ported.
+          // upload.tsx: Take Photo, Choose from Gallery, Continue without photo, Skip.
           column navigationKey=`${e.id}` navigationScroll="upload-scroll" position="absolute" inset=0 display="flex" flex-direction="column"
             header display="flex" align-items="center"
               text "" role="heading" aria-level=1 flex=1
@@ -486,13 +684,16 @@ component SolarApp
                 text "Take or Select Photo" role="heading" aria-level=1 font-size=28 font-weight=700 text-align="center"
                 text "Photograph your solar panel array with visible serial numbers" font-size=15 line-height="22px" text-align="center" padding-left=16 padding-right=16 color="light-dark(#6b7280, #9ca3af)"
                 column gap=12 width="100%" margin-top=16
-                  button disabled=true testId="take-photo-button" appearance="none" padding="16px 24px" border-radius=14 background-color="#3b82f6" opacity=0.45 display="flex" align-items="center" justify-content="center" gap=10
+                  button press=requestCamera testId="take-photo-button" appearance="none" padding="16px 24px" border-radius=14 background-color="#3b82f6" display="flex" align-items="center" justify-content="center" gap=10
                     image "symbol:camera" color="light-dark(#ffffff, #ffffff)" aria-hidden=true
                     text "Take Photo" font-size=17 font-weight=600 color="light-dark(#ffffff, #ffffff)"
-                  button disabled=true testId="choose-gallery-button" appearance="none" padding="16px 24px" border-radius=14 border-width=2 border-style="solid" border-color="light-dark(#e5e7eb, #374151)" opacity=0.45 display="flex" align-items="center" justify-content="center" gap=10
+                  button press=requestGallery testId="choose-gallery-button" appearance="none" padding="16px 24px" border-radius=14 border-width=2 border-style="solid" border-color="light-dark(#e5e7eb, #374151)" display="flex" align-items="center" justify-content="center" gap=10
                     image "symbol:photo" color="AccentColor" aria-hidden=true
                     text "Choose from Gallery" font-size=17 font-weight=600 color="AccentColor"
-                  text "Camera and gallery are not ported in this trial." font="-exact-footnote" color="-exact-secondary-label" text-align="center" testId="photo-not-ported"
+                  if pending(prepared) and top(nav).name == "upload"
+                    text "Saving photo…" testId="saving-photo" font="-exact-footnote" color="-exact-secondary-label" text-align="center"
+                  if shotNote != "" and top(nav).name == "upload"
+                    text shotNote testId="photo-error" font="-exact-footnote" color="-exact-system-red" text-align="center"
                   if isWizard(e)
                     button press=withoutPhoto testId="continue-without-photo" appearance="none" padding="16px 24px" border-radius=14 border-width=2 border-style="solid" border-color="light-dark(#e5e7eb, #374151)" display="flex" align-items="center" justify-content="center"
                       text "Continue without photo" font-size=17 font-weight=600 color="AccentColor"
@@ -500,6 +701,49 @@ component SolarApp
               row position="absolute" bottom=24 left=0 right=0 justify-content="center"
                 button press=skipPhoto testId="skip" buttonStyle="glass"
                   text "Skip"
+        if e.name == "camera"
+          column navigationKey=`${e.id}` testId="camera" position="absolute" inset=0 display="flex" flex-direction="column" background-color="#000000" color="#ffffff"
+            header display="flex" align-items="center" justify-content="space-between" padding="8px 16px"
+              button press=leaveCamera testId="camera-cancel" aria-label="Cancel" appearance="none" color="#ffffff"
+                text "Cancel" font-size=17
+              text "Camera" role="heading" aria-level=2
+              box width=64
+            exact-camera srcObject=track testId="viewfinder" object-fit="cover" flex=1 min-height=0 width="100%" aria-label="Viewfinder"
+            if shotError != ""
+              text shotError testId="shot-error" font-size=13 text-align="center" padding=8
+            if shotNote != ""
+              text shotNote testId="shot-note" font-size=13 text-align="center" padding=8
+            if pending(shot) or pending(prepared)
+              text "Saving photo…" testId="saving-photo" font-size=13 text-align="center" padding=8
+            row flex-shrink=0 align-items="center" justify-content="center" padding=20
+              button press=shutter disabled=(not shutterReady or pending(shot) or pending(prepared)) testId="shutter" aria-label="Take Photo" appearance="none" width=72 height=72 border-radius="50%" background-color="#ffffff" border="4px solid #8a8a8a"
+        if e.name == "gallery"
+          column navigationKey=`${e.id}` navigationScroll="gallery-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="light-dark(#ffffff, #000000)"
+            header display="flex" align-items="center"
+              text "Photo Library" role="heading" aria-level=1 flex=1
+            scroll id="gallery-scroll" flex=1 min-height=0
+              column gap=12 padding=16
+                if copyError != ""
+                  text copyError testId="gallery-copy-error" font="-exact-footnote" color="-exact-system-red" text-align="center"
+                if shotNote != ""
+                  text shotNote testId="gallery-note" font="-exact-footnote" color="-exact-system-red" text-align="center"
+                if pending(prepared)
+                  text "Saving photo…" testId="saving-photo" text-align="center"
+                PhotoLibrary(access=library.access, pick=pickAsset, settings=openSettings, files=pickFile, manage=manageLibrary)
+        if e.name == "analyze"
+          column navigationKey=`${e.id}` navigationScroll="analyze-scroll" testId="analyze" position="absolute" inset=0 display="flex" flex-direction="column" background-color="light-dark(#ffffff, #000000)"
+            header display="flex" align-items="center"
+              text "Analyze" role="heading" aria-level=1 flex=1
+            scroll id="analyze-scroll" flex=1 min-height=0
+              column align-items="center" gap=16 padding=24
+                if capturedPath == ""
+                  text "No photo yet" testId="analyze-empty" font-size=17 text-align="center"
+                else
+                  box width="100%" height=320 border-radius=16 overflow="hidden" background-color="light-dark(#f9fafb, #111827)" display="flex" align-items="center" justify-content="center"
+                    image capturedPath testId="analyze-photo" width="100%" height=320 object-fit="contain" alt="The photo to analyze"
+                  text "Photo ready for analysis" testId="analyze-ready" font-size=22 font-weight=700 text-align="center"
+                  text `${capturedType} · ${round(capturedW)}×${round(capturedH)}` testId="analyze-meta" font-size=15 color="light-dark(#6b7280, #9ca3af)" text-align="center"
+                  text "This JPEG is ready for the analysis step, which reads panel barcodes and QR codes." font-size=15 line-height="22px" text-align="center" color="light-dark(#6b7280, #9ca3af)"
         if e.name == "custom"
           column navigationKey=`${e.id}` position="absolute" inset=0 display="flex" flex-direction="column"
             // CustomHeaderToolbar: compass toggle, unlinked-count link, snap to origin.
@@ -697,6 +941,38 @@ component SolarApp
                 input type="range" min=0 max=100 step=1 value=effDraft input=editEff aria-label="Efficiency" testId="efficiency-slider"
                 footer
                   text (e.params.id == "new" ? "Set the expected efficiency for this micro-inverter." : "Adjust for shading, dirt, or other obstructions.")
+      input id="gallery-file" type="file" accept="image/*" display="none" change=galleryPicked testId="gallery-file" aria-label="Choose a photo"
+      dialog id="permission" aria-label="Photo access" closedby="any" cancel=dismissPerm testId="permission-dialog" width="100%" max-width=340 border-width=0 border-radius=24 padding=24 background-color="light-dark(#ffffff, #1f2937)"
+        if showPerm
+          column align-items="center" gap=16
+            box width=64 height=64 border-radius=16 display="flex" align-items="center" justify-content="center" background-color=(showDenied ? "light-dark(#f3f4f6, #374151)" : "light-dark(#eff6ff, #1e3a8a)")
+              if showDenied
+                svg width=28 height=28 viewBox="0 0 24 24" aria-hidden=true
+                  path d="M12 3 L22 20 H2 Z" fill="none" stroke="#ef4444" stroke-width=1.8 stroke-linejoin="round"
+                  path d="M12 9 V14" stroke="#ef4444" stroke-width=1.8 stroke-linecap="round"
+                  circle cx=12 cy=17 r=0.8 fill="#ef4444"
+              else if showCameraPerm
+                image "symbol:camera" font-size=28 color="#3b82f6" aria-hidden=true
+              else
+                image "symbol:photo" font-size=28 color="#3b82f6" aria-hidden=true
+            text permTitle(showCameraPerm ? "camera" : "gallery", showDenied) testId="permission-title" font-size=20 font-weight=700 text-align="center"
+            text permBody(showCameraPerm ? "camera" : "gallery", showDenied) testId="permission-body" font-size=15 line-height="22px" text-align="center" color="light-dark(#6b7280, #9ca3af)"
+            column gap=10 width="100%" margin-top=8
+              if showDenied
+                button press=openSettings testId="permission-settings" appearance="none" width="100%" padding-top=14 padding-bottom=14 border-radius=12 background-color="#3b82f6"
+                  text "Open Settings" font-size=16 font-weight=600 color="light-dark(#ffffff, #ffffff)" text-align="center"
+              else
+                button press=allowAccess testId="permission-allow" appearance="none" width="100%" padding-top=14 padding-bottom=14 border-radius=12 background-color="#3b82f6"
+                  text "Allow Access" font-size=16 font-weight=600 color="light-dark(#ffffff, #ffffff)" text-align="center"
+              button press=dismissPerm testId="permission-not-now" appearance="none" width="100%" padding-top=14 padding-bottom=14 border-radius=12 background-color="light-dark(#f3f4f6, #374151)"
+                text "Not Now" font-size=16 font-weight=600 color="light-dark(#6b7280, #9ca3af)" text-align="center"
+      dialog id="camera-unavailable" aria-label="Camera Unavailable" closedby="any" cancel=dismissPerm testId="camera-unavailable" width="100%" max-width=340 border-width=0 border-radius=24 padding=24 background-color="light-dark(#ffffff, #1f2937)"
+        if showUnavailable
+          column align-items="center" gap=16
+            text "Camera Unavailable" testId="camera-unavailable-title" font-size=20 font-weight=700 text-align="center"
+            text "The camera is not available on this device. Please use the gallery option instead." testId="camera-unavailable-body" font-size=15 line-height="22px" text-align="center" color="light-dark(#6b7280, #9ca3af)"
+            button press=dismissPerm testId="camera-unavailable-ok" appearance="none" width="100%" padding-top=14 padding-bottom=14 border-radius=12 background-color="#3b82f6"
+              text "OK" font-size=16 font-weight=600 color="light-dark(#ffffff, #ffffff)" text-align="center"
 
 // BasePanelShape + SolarPanel + ProductionPanel, drawn in SVG. World units: a 60 x 120
 // panel (90° turns it 120 x 60), 8 radius, 2 stroke, one centre line and three cross
@@ -785,3 +1061,38 @@ component CompassRose
         text "W" x=16 y=44 text-anchor="middle" font-size=12 font-weight=800 fill="light-dark(#6b7280, #9ca3af)"
         g transform=`rotate(${angle} 40 40)`
           path d="M40 24 L28 52 L40 46 L52 52 Z M40 31 L34 46 L40 43 Z" fill-rule="evenodd" fill="light-dark(#111827, #f9fafb)"
+
+// The photo library grid. Mounted only on the gallery route, so photoAssets is
+// not asked on the web, where the library is unavailable.
+component PhotoLibrary
+  props
+    access: string
+    pick: action
+    settings: action
+    files: action
+    manage: action
+  resource photos = photoAssets(limit=60) as shape PhotoAssetList else empty()
+  derive listError = match failure(photos) { case some(f) => f.code, case none => "" }
+  view
+    column gap=12 width="100%" testId="photo-library"
+      if pending(photos) and listError == "" and photos.assets.length == 0
+        row justify-content="center" padding=24
+          progress aria-label="Loading photos" testId="gallery-loading"
+      if listError == "NotAllowedError"
+        text "You've previously denied photo library access. To use this feature, please enable it in your device settings." testId="gallery-denied" font-size=15 line-height="22px" text-align="center" color="light-dark(#6b7280, #9ca3af)"
+        button press=settings testId="gallery-settings" appearance="none" width="100%" padding-top=14 padding-bottom=14 border-radius=12 background-color="#3b82f6"
+          text "Open Settings" font-size=16 font-weight=600 color="light-dark(#ffffff, #ffffff)" text-align="center"
+      else if listError != ""
+        text "The photo library is not available on this device. Choose a photo from your files instead." testId="gallery-unsupported" font-size=15 line-height="22px" text-align="center" color="light-dark(#6b7280, #9ca3af)"
+        button press=files testId="gallery-files" appearance="none" width="100%" padding-top=14 padding-bottom=14 border-radius=12 background-color="#3b82f6"
+          text "Choose a Photo" font-size=16 font-weight=600 color="light-dark(#ffffff, #ffffff)" text-align="center"
+      else if photos.assets.length == 0 and not pending(photos)
+        text "No photos in your library yet." testId="gallery-empty" font-size=15 text-align="center" color="light-dark(#6b7280, #9ca3af)"
+      else
+        row gap=8 flex-wrap="wrap" testId="gallery-grid"
+          for a, i in photos.assets key=a.id
+            button press=pick(a.id) testId=`gallery-photo-${i + 1}` aria-label=`Photo ${i + 1}` appearance="none" padding=0 border-radius=8 overflow="hidden"
+              image a.picture width=96 height=96 object-fit="cover" alt=`Photo ${i + 1}`
+      if access == "limited"
+        button press=manage testId="gallery-manage" appearance="none" align-self="flex-start" padding="10px 16px" border-radius=12 background-color="light-dark(#f3f4f6, #374151)"
+          text "Manage" font-size=16 font-weight=600 color="light-dark(#6b7280, #9ca3af)"

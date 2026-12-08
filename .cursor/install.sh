@@ -224,6 +224,12 @@ ln -sfn "$EXACT" "$ROOT/.exact/checkout"
 log "cargo fetch (this app)"
 (cd "$ROOT" && cargo fetch --locked)
 
+# The Photo step imports @exact/camera, @exact/media-capture and @exact/photos.
+# Those are file: dependencies on the Exact checkout above. The contract compiler
+# refuses a declared package that is not installed.
+log "app dependencies"
+(cd "$ROOT" && bun install --frozen-lockfile)
+
 log "warm bun exact.mjs test web"
 test_started=$SECONDS
 (cd "$ROOT" && bun exact.mjs test web)

@@ -24,7 +24,7 @@ It follows the RN app's wizard: **Welcome → Get Started → Configure → Cont
 | Welcome | `index.tsx` | The 140-point icon tile with its blue glow, the title, the subtitle, and the Get Started button. | No status bar or iOS chrome. The RN app skips to Production on launch once the wizard is done; here state lives in memory, so every load starts at Welcome. |
 | Wizard stepper | `WizardProgress.tsx` | Shown on Configure, Photo and Layout. 32-point circles: blue with a check when done, blue with the number when current, and grey-ringed when ahead. The 11-point labels and the 40 × 2 connectors also match. | None that matters. |
 | Configure | `config.tsx?wizard=true` | Step 1, with the floating Continue and + bottom bar. | The Location (city) section isn't ported. The navigation bar is the web host's, with a large left-aligned title and a "Back" text. |
-| Photo | `upload.tsx` | Step 2: the icon tile, title, subtitle, Take Photo and Choose from Gallery, Continue without photo, and Skip. | The camera and gallery are disabled and labelled as not ported. Skip goes straight to an empty Layout, as in RN. Continue without photo goes to the mock 2 × 5 grid the RN Analyze step falls back to, but the Analyze screen itself isn't ported. |
+| Photo | `upload.tsx` | Step 2: the icon tile, title, subtitle, Take Photo and Choose from Gallery, Continue without photo, and Skip. Take Photo asks, then opens a viewfinder and returns a JPEG at quality 0.8. Choose from Gallery asks the same way. On the web, where there is no photo library, Allow opens the file picker. A photo continues to an Analyze handoff that shows the JPEG. If the camera cannot be opened, the step says to use the gallery. | The analysis that would lay out panels from the photo isn't ported. Skip still goes straight to an empty Layout. Continue without photo still goes to the mock 2 × 5 grid. |
 | Layout Editor | `custom.tsx`, `SolarPanelCanvas`, `CustomChrome`, `ZoomControls` | Step 3. The header has the compass toggle, the unlinked-count badge and Snap to origin. Drag a panel and it snaps on release to its neighbours or the 30-point grid, refusing a collision. Also: pan, zoom (200 ms ease-in-out quad, as in RN's `useZoom`), add, link, rotate and delete. Every new panel starts unlinked. Finish appears once there's at least one panel. | The bar is the web host's. The RN iOS title is empty; this uses the RN web title, "Layout Editor". |
 | Compass | `Compass.tsx` | An 80-point compass with four 40° arcs, N, E, S and W (N darker), and the notched arrow. Drag the arrow: the angle is `atan2(dx, -dy)` from the centre and snaps to the nearest 45° on release, stored in `config.compassDirection`. A tap opens the help. The toggle shows it and opens the help, as in RN. Production shows it read-only. | The snap isn't animated over 150 ms. |
 | Array Orientation sheet | `compass-help.tsx`, `CompassHelpBody` | The navigation arrow, the title and the real copy. | A full-height sheet with Close, not a 0.3-detent form sheet with a grabber. |
@@ -33,7 +33,7 @@ It follows the RN app's wizard: **Welcome → Get Started → Configure → Cont
 | Micro-inverter sheet | `inverter-details.tsx`, `InverterDetailsForm` | Edit and Add titles, the Serial Number field, Efficiency with a slider, and the real footer copy. | A full-height sheet. |
 
 Skipped:
-- the camera, gallery and AI analysis;
+- the AI analysis that would turn the photo into a panel layout;
 - the 3D simulation (three.js);
 - the location search.
 
@@ -179,7 +179,7 @@ The build needs these on the Mac:
 
 The APK is `target/android/app/outputs/apk/release/app-release.apk`. With more than one device attached, set `ANDROID_SERIAL` to choose where it installs. `bun exact.mjs test android` and `bun exact.mjs verify android` drive the APK on that device.
 
-The wgpu 3D module builds and renders on Android with no change. The photo step has no camera on any platform in this trial, so Android has nothing extra to do there. The Android build signs with the debug key, so it is not an upload build for Google Play.
+The wgpu 3D module builds and renders on Android with no change. Take Photo uses the camera there, and Choose from Gallery uses the photo library. The Android build signs with the debug key, so it is not an upload build for Google Play.
 
 ## License
 
