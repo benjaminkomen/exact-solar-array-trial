@@ -8,7 +8,9 @@ test "wizard: welcome, configure, skip photo, layout, finish, production"
   tap "continue"
   clock settle
   expect tree has "take-photo-button"
-  expect disabled "take-photo-button"
+  expect enabled "take-photo-button"
+  expect enabled "choose-gallery-button"
+  expect tree missing "photo-not-ported"
   tap "skip"
   clock settle
   expect tree has "step-3"
@@ -190,3 +192,83 @@ test "simulate: Production opens the 3D screen; the hour and season move the sun
   tap "season-summer"
   clock settle
   expect text "sim-time" == "12:01 PM"
+
+test "photo: Take Photo asks with Allow Access and Not Now, and Not Now leaves the step"
+  size 390x844
+  clock +5
+  tap "get-started-button"
+  clock settle
+  tap "continue"
+  clock settle
+  tap "take-photo-button"
+  clock settle
+  expect text "permission-title" == "Allow Camera Access"
+  expect text "permission-body" == "We need access to your camera to photograph your solar panel array. The photo will be used to identify panel barcodes and QR codes."
+  expect tree has "permission-allow"
+  expect text "permission-not-now" == "Not Now"
+  expect tree missing "permission-settings"
+  tap "permission-not-now"
+  clock settle
+  expect tree missing "permission-title"
+  expect tree has "take-photo-button"
+
+test "photo: a denied camera shows Access Denied with Open Settings and Not Now"
+  size 390x844
+  prefer permission.camera denied
+  clock +5
+  tap "get-started-button"
+  clock settle
+  tap "continue"
+  clock settle
+  tap "take-photo-button"
+  clock settle
+  expect text "permission-title" == "Camera Access Denied"
+  expect text "permission-body" == "You've previously denied camera access. To use this feature, please enable it in your device settings."
+  expect text "permission-settings" == "Open Settings"
+  expect text "permission-not-now" == "Not Now"
+  expect tree missing "permission-allow"
+  tap "permission-not-now"
+  clock settle
+  expect tree missing "permission-title"
+
+test "photo: a granted camera opens the viewfinder and hands a JPEG to Analyze"
+  size 390x844
+  prefer permission.camera granted
+  clock +5
+  tap "get-started-button"
+  clock settle
+  tap "continue"
+  clock settle
+  tap "take-photo-button"
+  clock settle
+  expect tree has "viewfinder"
+  expect enabled "shutter"
+  tap "shutter"
+  clock settle
+  expect state capturedType == "image/jpeg"
+  expect state capturedW >= 1
+  expect state capturedH >= 1
+  expect text "analyze-ready" == "Photo ready for analysis"
+  expect tree has "analyze-photo"
+  expect tree has "analyze-meta"
+
+test "photo: Choose from Gallery asks, then a picked image is the same JPEG handoff"
+  size 390x844
+  clock +5
+  tap "get-started-button"
+  clock settle
+  tap "continue"
+  clock settle
+  tap "choose-gallery-button"
+  clock settle
+  expect text "permission-title" == "Allow Photo Library Access"
+  expect text "permission-body" == "We need access to your photo library to select an existing photo of your solar panel array."
+  expect tree has "permission-allow"
+  expect text "permission-not-now" == "Not Now"
+  tap "permission-allow"
+  pick "gallery-file" "fixtures/panel.jpg"
+  clock settle
+  expect state capturedType == "image/jpeg"
+  expect state capturedW >= 1
+  expect text "analyze-ready" == "Photo ready for analysis"
+  expect tree has "analyze-photo"

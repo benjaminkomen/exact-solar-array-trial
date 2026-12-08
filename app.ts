@@ -9,7 +9,16 @@
 // State is in memory; the RN app persists it with kv-store.
 import type { Answer, Result, Sources } from './app.contract.d.ts';
 
-export const grants = '';
+// Camera, photo library, and the JPEG written for analysis (app:/tmp/capture).
+// Purpose strings are strings/en.json. copyPhotoAsset lists device.photos-add
+// beside device.photos, so both lines are declared.
+export const grants = [
+  'device.camera cameraPurpose',
+  'device.photos photosPurpose',
+  'device.photos-add photosAddPurpose',
+  'fs.read app:/tmp',
+  'fs.write app:/tmp',
+].join('\n');
 
 // ---- configStore.ts -------------------------------------------------------
 type Inverter = { id: string; serialNumber: string; efficiency: number };
@@ -300,7 +309,29 @@ const sources: Sources = {
     panels = panels.map((p) => (p.inverterId === id ? { ...p, inverterId: '' } : p));
     return ok;
   },
+  // useImagePicker launchCameraAsync / launchImageLibraryAsync: quality 0.8, JPEG.
+  // takePhoto and a library copy do not take that quality. compressImage with
+  // quality and no byte budget encodes one JPEG at 0.8. 8192 is the longest
+  // side the call allows, so a normal photo is not scaled down.
+  prepareJpeg: async ([from]: [string], _store, storage) => {
+    const blank = { ok: false, path: '', type: '', size: 0, width: 0, height: 0, message: '' };
+    if (!from) return { ...blank, message: 'No photo was returned.' };
+    try {
+      await storage.fs.mkdir('app:/tmp/capture');
+      const made = await storage.fs.compressImage(from, `app:/tmp/capture/${++captureN}.jpg`, {
+        maxDimension: 8192,
+        quality: 0.8,
+      });
+      return { ok: true, path: made.path, type: made.type, size: made.size, width: made.width, height: made.height, message: '' };
+    } catch (err: unknown) {
+      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
+      const message = err instanceof Error ? err.message : 'Could not save the photo';
+      return { ...blank, message: code ? `${code}: ${message}` : message };
+    }
+  },
 };
+
+let captureN = 0;
 
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

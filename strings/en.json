@@ -1,0 +1,5 @@
+{
+  "cameraPurpose": "Takes a photo of your solar panel array so panel barcodes and QR codes can be read.",
+  "photosPurpose": "Shows your photo library so you can choose a photo of your solar panel array.",
+  "photosAddPurpose": "Saves a copy of a photo you choose from your library."
+}
