@@ -138,7 +138,9 @@ log "wasm-bindgen"
 bun -e '
   const exact = process.argv[1];
   const pin = Bun.TOML.parse(await Bun.file(`${exact}/rust-toolchain.toml`).text()).toolchain.channel;
-  const raw = Bun.TOML.parse(await Bun.file(`${exact}/game/Cargo.toml`).text()).workspace.dependencies["wasm-bindgen"];
+  const workspace = Bun.TOML.parse(await Bun.file(`${exact}/game/Cargo.toml`).text()).workspace;
+  const raw = workspace?.metadata?.["sdk-dependencies"]?.["wasm-bindgen"]
+    ?? workspace?.dependencies?.["wasm-bindgen"];
   if (typeof raw !== "string") throw new Error("wasm-bindgen pin missing");
   const version = raw.replace(/^=/, "");
   const located = Bun.spawnSync(["bash", "-lc", "command -v wasm-bindgen"], { stdout: "pipe" });
