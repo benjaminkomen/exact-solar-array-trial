@@ -5,6 +5,11 @@
     "build": "bun exact.mjs web-build --out dist",
     "start": "bun exact.mjs serve dist"
   },
+  "dependencies": {
+    "@exact/camera": "file:../exact/packages/camera",
+    "@exact/media-capture": "file:../exact/packages/media-capture",
+    "@exact/photos": "file:../exact/packages/photos"
+  },
   "devDependencies": {
     "expo-modules-autolinking": "^58.1.0"
   }
