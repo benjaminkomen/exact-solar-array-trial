@@ -252,7 +252,7 @@ test "photo: a granted camera opens the viewfinder and hands a JPEG to Analyze"
   expect tree has "analyze-photo"
   expect tree has "analyze-meta"
 
-test "photo: Choose from Gallery asks, then a picked image is the same JPEG handoff"
+test "photo: Choose from Gallery asks, then a picked image is the same JPEG handoff" on web
   size 390x844
   clock +5
   tap "get-started-button"
@@ -267,6 +267,33 @@ test "photo: Choose from Gallery asks, then a picked image is the same JPEG hand
   expect text "permission-not-now" == "Not Now"
   tap "permission-allow"
   pick "gallery-file" "fixtures/panel.jpg"
+  clock settle
+  expect state capturedType == "image/jpeg"
+  expect state capturedW >= 1
+  expect text "analyze-ready" == "Photo ready for analysis"
+  expect tree has "analyze-photo"
+
+test "photo: Choose from Gallery asks, then a library photo is the same JPEG handoff" on ios
+  size 390x844
+  prefer permission.photos prompt
+  clock +5
+  tap "get-started-button"
+  clock settle
+  tap "continue"
+  clock settle
+  tap "choose-gallery-button"
+  clock settle
+  expect text "permission-title" == "Allow Photo Library Access"
+  expect text "permission-body" == "We need access to your photo library to select an existing photo of your solar panel array."
+  expect tree has "permission-allow"
+  expect text "permission-not-now" == "Not Now"
+  tap "permission-allow"
+  clock data
+  tap "@photos" allow
+  clock settle
+  expect tree has "photo-library"
+  expect tree has "gallery-photo-1"
+  tap "gallery-photo-1"
   clock settle
   expect state capturedType == "image/jpeg"
   expect state capturedW >= 1

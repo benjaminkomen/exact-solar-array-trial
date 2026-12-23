@@ -261,17 +261,21 @@ component SolarApp
   action requestCamera
     cameraAlert = false
     shotNote = ""
-    if not camera.available
-      cameraAlert = true
-      showModal("camera-unavailable")
-    else if camera.state == "denied"
+    // Ask first, as RN's requestCamera does. The iOS simulator reports no
+    // camera (`available` false) even while permission is still prompt, so
+    // checking availability first skipped the Allow / Denied cards.
+    if camera.state == "denied"
       permKind = "camera"
       permDenied = true
       showModal("permission")
     else if camera.state == "granted"
       permKind = ""
       permDenied = false
-      send opened = getUserMedia(video=true)
+      if not camera.available
+        cameraAlert = true
+        showModal("camera-unavailable")
+      else
+        send opened = getUserMedia(video=true)
     else
       permKind = "camera"
       permDenied = false
@@ -678,12 +682,12 @@ component SolarApp
             if isWizard(e)
               WizardProgress(step=2)
             scroll id="upload-scroll" flex=1 min-height=0 background-color="light-dark(#ffffff, #000000)"
-              column align-items="center" gap=24 padding-left=24 padding-right=24 padding-top=32 padding-bottom=96
-                box width=200 height=200 border-radius=32 background-color="light-dark(#f9fafb, #111827)" box-shadow="0 8px 24px rgba(0, 0, 0, 0.12)" display="flex" align-items="center" justify-content="center"
-                  image "symbol:photo" font-size=80 color="AccentColor" aria-hidden=true
+              column align-items="center" gap=16 padding-left=24 padding-right=24 padding-top=16 padding-bottom=16
+                box width=160 height=160 border-radius=32 background-color="light-dark(#f9fafb, #111827)" box-shadow="0 8px 24px rgba(0, 0, 0, 0.12)" display="flex" align-items="center" justify-content="center"
+                  image "symbol:photo" font-size=64 color="AccentColor" aria-hidden=true
                 text "Take or Select Photo" role="heading" aria-level=1 font-size=28 font-weight=700 text-align="center"
                 text "Photograph your solar panel array with visible serial numbers" font-size=15 line-height="22px" text-align="center" padding-left=16 padding-right=16 color="light-dark(#6b7280, #9ca3af)"
-                column gap=12 width="100%" margin-top=16
+                column gap=12 width="100%" margin-top=8
                   button press=requestCamera testId="take-photo-button" appearance="none" padding="16px 24px" border-radius=14 background-color="#3b82f6" display="flex" align-items="center" justify-content="center" gap=10
                     image "symbol:camera" color="light-dark(#ffffff, #ffffff)" aria-hidden=true
                     text "Take Photo" font-size=17 font-weight=600 color="light-dark(#ffffff, #ffffff)"
@@ -698,7 +702,7 @@ component SolarApp
                     button press=withoutPhoto testId="continue-without-photo" appearance="none" padding="16px 24px" border-radius=14 border-width=2 border-style="solid" border-color="light-dark(#e5e7eb, #374151)" display="flex" align-items="center" justify-content="center"
                       text "Continue without photo" font-size=17 font-weight=600 color="AccentColor"
             if isWizard(e)
-              row position="absolute" bottom=24 left=0 right=0 justify-content="center"
+              row justify-content="center" padding-top=8 padding-bottom=24
                 button press=skipPhoto testId="skip" buttonStyle="glass"
                   text "Skip"
         if e.name == "camera"
