@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Idempotent web toolchain for Cursor cloud agents.
+# Idempotent web toolchain for Cursor cloud agents on Linux and macOS.
 # The Exact commit comes from .exact-ref.
 # Bun, Rust, Hermes, wasm-bindgen and Binaryen versions are read from that Exact checkout.
 set -euo pipefail
@@ -9,6 +9,8 @@ cd "$ROOT"
 
 log() { printf '==> %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
+OS="$(uname -s)"
+
 EXACT_REF="$(tr -d '[:space:]' < .exact-ref)"
 if [[ ! "$EXACT_REF" =~ ^[0-9a-f]{40}$ ]]; then
   echo "Could not read a 40-character commit from .exact-ref (got '${EXACT_REF:-}')" >&2
@@ -17,34 +19,96 @@ fi
 
 export EXACT_FEEDBACK=0
 
-if [[ -x /usr/bin/google-chrome ]]; then
-  CHROME_BIN=/usr/bin/google-chrome
-elif [[ -x /usr/bin/google-chrome-stable ]]; then
-  CHROME_BIN=/usr/bin/google-chrome-stable
-elif [[ -x /usr/local/bin/google-chrome ]]; then
-  CHROME_BIN=/usr/local/bin/google-chrome
-else
-  log "installing Google Chrome"
-  sudo install -d -m 0755 /usr/share/keyrings
-  curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | sudo gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg
-  echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
-  sudo apt-get update
-  sudo apt-get install -y google-chrome-stable
-  CHROME_BIN=/usr/bin/google-chrome
+find_chrome() {
+  local candidate
+  if [[ -n "${CHROME:-}" && -x "$CHROME" ]]; then
+    printf '%s\n' "$CHROME"
+    return 0
+  fi
+  for candidate in \
+    /usr/bin/google-chrome \
+    /usr/bin/google-chrome-stable \
+    /usr/local/bin/google-chrome \
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+    "${HOME}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+    "/Applications/Chromium.app/Contents/MacOS/Chromium" \
+    /usr/bin/chromium \
+    /usr/bin/chromium-browser
+  do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+install_chrome() {
+  if [[ "$OS" == "Linux" ]]; then
+    log "installing Google Chrome"
+    sudo install -d -m 0755 /usr/share/keyrings
+    curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | sudo gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
+    sudo apt-get update
+    sudo apt-get install -y google-chrome-stable
+    return 0
+  fi
+  if [[ "$OS" == "Darwin" ]]; then
+    if command -v brew >/dev/null 2>&1; then
+      log "installing Google Chrome with Homebrew"
+      brew install --cask google-chrome
+      return 0
+    fi
+    echo "Google Chrome is required for the web tests. Install it from https://www.google.com/chrome/ or with Homebrew." >&2
+    return 1
+  fi
+  echo "Unsupported OS for Chrome install: ${OS}" >&2
+  return 1
+}
+
+if ! CHROME_BIN="$(find_chrome)"; then
+  install_chrome
+  CHROME_BIN="$(find_chrome)" || {
+    echo "Google Chrome is still missing after the install attempt." >&2
+    exit 1
+  }
 fi
 export CHROME="$CHROME_BIN"
 
-# Login shells (install, start, and later agents) do not read ~/.bashrc.
-sudo tee /etc/profile.d/exact-solar-trial.sh >/dev/null <<EOF
+# Login shells on Linux cloud agents do not read ~/.bashrc.
+if [[ "$OS" == "Linux" ]]; then
+  sudo tee /etc/profile.d/exact-solar-trial.sh >/dev/null <<EOF
 export EXACT_FEEDBACK=0
 export CHROME=${CHROME_BIN}
 EOF
-sudo chmod 644 /etc/profile.d/exact-solar-trial.sh
+  sudo chmod 644 /etc/profile.d/exact-solar-trial.sh
+fi
 
-if ! dpkg -s pkg-config >/dev/null 2>&1; then
+need_pkg_config() {
+  if command -v pkg-config >/dev/null 2>&1; then
+    return 1
+  fi
+  if [[ "$OS" == "Linux" ]] && dpkg -s pkg-config >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+if need_pkg_config; then
   log "installing pkg-config"
-  sudo apt-get update
-  sudo apt-get install -y pkg-config
+  if [[ "$OS" == "Linux" ]]; then
+    sudo apt-get update
+    sudo apt-get install -y pkg-config
+  elif [[ "$OS" == "Darwin" ]]; then
+    if ! command -v brew >/dev/null 2>&1; then
+      echo "pkg-config is missing and Homebrew is not installed." >&2
+      exit 1
+    fi
+    brew install pkg-config
+  else
+    echo "pkg-config is missing on ${OS}." >&2
+    exit 1
+  fi
 fi
 
 PARENT="$(cd "$ROOT/.." && pwd -P)"
@@ -88,7 +152,13 @@ if [[ ! -x "${BUN_HOME}/bin/bun" ]] || [[ "$("${BUN_HOME}/bin/bun" --version)" !
   log "installing Bun ${BUN_VERSION}"
   curl -fsSL https://bun.sh/install | BUN_INSTALL="$BUN_HOME" bash -s "bun-v${BUN_VERSION}"
 fi
-sudo ln -sfn "${BUN_HOME}/bin/bun" /usr/local/bin/bun
+if [[ -d /usr/local/bin ]]; then
+  if [[ -w /usr/local/bin ]]; then
+    ln -sfn "${BUN_HOME}/bin/bun" /usr/local/bin/bun
+  else
+    sudo ln -sfn "${BUN_HOME}/bin/bun" /usr/local/bin/bun
+  fi
+fi
 export PATH="${BUN_HOME}/bin:${PATH}"
 hash -r
 
@@ -212,6 +282,18 @@ log "Hermes bundles"
 if ! (cd "$EXACT" && cargo run --locked --offline --manifest-path "$INSTALLER" -- --check); then
   log "installing attested Hermes bundles"
   (cd "$EXACT" && cargo run --locked --manifest-path "$INSTALLER" --)
+fi
+
+# macOS agents also build and boot the iOS Simulator app, which needs the
+# simulator Hermes bundle and the matching Rust target. Linux CI stays on the
+# host bundle that the web tests already use.
+if [[ "$OS" == "Darwin" ]]; then
+  PIN="$(sed -n 's/^channel = "\([^"]*\)"/\1/p' "$EXACT/rust-toolchain.toml")"
+  log "iOS Simulator Rust target and Hermes bundle"
+  rustup target add aarch64-apple-ios-sim --toolchain "$PIN"
+  if ! (cd "$EXACT" && cargo run --locked --offline --manifest-path "$INSTALLER" -- --check --target aarch64-apple-ios-sim); then
+    (cd "$EXACT" && cargo run --locked --manifest-path "$INSTALLER" -- --target aarch64-apple-ios-sim)
+  fi
 fi
 
 # Cargo.toml's [patch.crates-io] paths are .exact/checkout/vendor/... . That
